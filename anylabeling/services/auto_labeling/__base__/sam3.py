@@ -16,8 +16,11 @@ class SegmentAnything3ONNX:
         device,
     ) -> None:
         self.image_encoder = SAM3ImageEncoder(image_encoder_path, device)
+        # The language encoder holds ~1.5 GB of weights but only encodes a
+        # 32-token prompt, so it runs fast enough on the CPU. Keeping it
+        # off the GPU leaves that memory to the image encoder and decoder.
         self.language_encoder = SAM3LanguageEncoder(
-            language_encoder_path, device
+            language_encoder_path, "cpu"
         )
         self.decoder = SAM3ImageDecoder(decoder_model_path, device)
 
@@ -123,7 +126,9 @@ class SAM3ImageEncoder:
 
     def __call__(self, image: np.ndarray) -> list[np.ndarray]:
         return self.session.run(
-            None, {self.input_name: self.prepare_input(image)}
+            None,
+            {self.input_name: self.prepare_input(image)},
+            get_run_options(self.session),
         )
 
     def prepare_input(self, image: np.ndarray) -> np.ndarray:
@@ -194,6 +199,7 @@ class SAM3ImageDecoder:
         outputs = self.session.run(
             None,
             {k: v for k, v in inputs.items() if k in self.input_names},
+            get_run_options(self.session),
         )
         return outputs[2], outputs[1], outputs[0]
 
@@ -218,6 +224,29 @@ def get_ort_providers(device: str) -> list:
             "CPUExecutionProvider",
         ]
     return providers
+
+
+def get_run_options(session: ort.InferenceSession):
+    """
+    Release the GPU memory a run used once it ends.
+
+    Each SAM3 session has its own CUDA arena, and an arena keeps the memory
+    it reached at its peak. Without shrinkage the image encoder holds
+    several GB after the first image and the decoder then fails with
+    "Failed to allocate memory" even on a 12 GB GPU.
+    """
+    if "CUDAExecutionProvider" not in session.get_providers():
+        return None
+    device_id = (
+        session.get_provider_options()
+        .get("CUDAExecutionProvider", {})
+        .get("device_id", "0")
+    )
+    run_options = ort.RunOptions()
+    run_options.add_run_config_entry(
+        "memory.enable_memory_arena_shrinkage", f"gpu:{device_id}"
+    )
+    return run_options
 
 
 def create_ort_session(path: str, device: str) -> ort.InferenceSession:
