@@ -198,10 +198,25 @@ class SAM3ImageDecoder:
         return outputs[2], outputs[1], outputs[0]
 
 
-def get_ort_providers(device: str) -> list[str]:
+def get_ort_providers(device: str) -> list:
     providers = ["CPUExecutionProvider"]
     if device.lower() == "gpu":
-        providers = ["CUDAExecutionProvider"]
+        # SAM3 ViT-H is large (~3.4 GB of weights) and its image encoder
+        # asks for single buffers of ~1.7 GB. With the default
+        # kNextPowerOfTwo strategy the CUDA arena doubles on every
+        # extension and runs out of memory even on 12 GB GPUs; grow it by
+        # exactly what is requested instead. HEURISTIC avoids the large
+        # cuDNN workspaces that EXHAUSTIVE algorithm search allocates.
+        providers = [
+            (
+                "CUDAExecutionProvider",
+                {
+                    "arena_extend_strategy": "kSameAsRequested",
+                    "cudnn_conv_algo_search": "HEURISTIC",
+                },
+            ),
+            "CPUExecutionProvider",
+        ]
     return providers
 
 
